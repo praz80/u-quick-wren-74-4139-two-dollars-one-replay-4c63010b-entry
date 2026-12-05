@@ -14,7 +14,7 @@
 //
 // What survives the sweep: buy at creation, as soon as the buy cap allows
 // a >= 0.01 SOL round trip, with a TIGHT stop and a WIDE target —
-// TP +50% / SL -3% / age 400 trades nets about +1.3% per round trip
+// TP +50% / SL -3% / age 100 trades nets about +1.3% per round trip
 // after fees on the dev set (win rate only ~14%, but 77 of 573 coins gain
 // >= +50%: the payoff is in the tail). The tight stop is the whole edge:
 // it cuts the slow bleed that kills every other shape, while the wide
@@ -23,7 +23,9 @@
 //    0.01 SOL (real reserves >= 1 SOL), one buy per coin, never re-entered.
 //    Stake min(0.25 SOL, cap).
 //  - Exit: sell in full at +50% over the realised fill price (take profit),
-//    at -3% (stop loss), or after 400 trades without either (age exit).
+//    at -3% (stop loss), or after 100 trades without either (age exit: short holds keep
+//    the 5 position slots rotating, which the 20-mint guardrail needs
+//    on a 6-hour final window).
 //  - Slippage 500 bps both sides: a fill more than 5% worse than the
 //    decision price is refused instead of chased.
 //  - Deterministic: no clock, no environment, no randomness; every
@@ -45,7 +47,7 @@ const MIN_BUY_LAMPORTS = LAMPORTS_PER_SOL / 100n; // 0.01 SOL round-trip floor
 const MIN_REAL_RESERVES = LAMPORTS_PER_SOL; // 1 SOL of real traction
 const TAKE_PROFIT_NUM = 150n;
 const STOP_LOSS_NUM = 97n;
-const MAX_AGE_TRADES = 400;
+const MAX_AGE_TRADES = 100;
 const SLIPPAGE_BPS = 500;
 
 interface Seen {
