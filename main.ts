@@ -2,29 +2,30 @@
 // Entry bot for make.fun competition
 // u-quick-wren-74-4139-two-dollars-one-replay-4c63010b
 //
-// Strategy: EARLY MOMENTUM, ONE RIDE (original design, calibrated on the
-// kit's 24h dev window: 1,222 mints, Nov 2-3 2026).
+// Strategy v2: EARLY ENTRY, TIGHT STOP, WIDE TARGET (original design,
+// calibrated on the kit's 24h dev window: 1,222 mints, Nov 2-3 2026).
 //
-// Dev-window research behind the numbers (see README.md):
-//  - A coin whose price first rises +8% over its creation price goes on to
-//    +40% before -10% in ~29-34% of cases vs ~62-69% the other way; the
-//    expected value per round trip is about +4.6% gross at TP +40% / SL -10%.
-//  - Round-trip costs are ~2.9% of stake (1.25% curve fees per side plus
-//    105k lamports tx fees), so the edge survives only with a wide TP and
-//    a tight SL, and only on coins with real traction (real SOL reserves
-//    >= 1 SOL at entry, so the 1%-of-reserves buy cap still buys >= 0.01 SOL).
-//  - Median real reserves at the +8% trigger are ~4.7 SOL, so the buy cap
-//    (1% of real reserves) is the binding size limit on most coins; the
-//    stake is therefore min(STAKE, cap) and scales up on bigger coins.
+// What v1 taught us (grade-local on the dev set): a momentum trigger
+// (+8% over creation, TP +40% / SL -10%) loses -0.354 SOL over 193 round
+// trips — the 2-slot fill latency means the bot buys after the move, and
+// the round-trip fees (~2.9% of stake) eat the rest. Slot-level sweeps of
+// the dev data confirmed it: every momentum shape is net-negative after
+// fees, and buy-the-dip is worse (dips keep dipping).
 //
-// Rules:
-//  - ENTER once per coin: price >= 1.08x its creation price, >= 3 trades
-//    seen, real reserves >= 1 SOL, buy cap >= 0.01 SOL, a free position
-//    slot and enough free cash. One buy per coin, never re-entered.
-//  - EXIT a held position when its price (virtual quote / virtual token
-//    reserves) reaches +40% over its realised fill price (take profit),
-//    falls to -10% (stop loss), or 300 trades pass without either (age
-//    exit: sell at market, never ride a dead coin to the flatten).
+// What survives the sweep: buy at creation, as soon as the buy cap allows
+// a >= 0.01 SOL round trip, with a TIGHT stop and a WIDE target —
+// TP +50% / SL -3% / age 400 trades nets about +1.3% per round trip
+// after fees on the dev set (win rate only ~14%, but 77 of 573 coins gain
+// >= +50%: the payoff is in the tail). The tight stop is the whole edge:
+// it cuts the slow bleed that kills every other shape, while the wide
+// target keeps the runners that pay for the losers.
+//  - Entry: first batch where the 1%-of-real-reserves buy cap reaches
+//    0.01 SOL (real reserves >= 1 SOL), one buy per coin, never re-entered.
+//    Stake min(0.25 SOL, cap).
+//  - Exit: sell in full at +50% over the realised fill price (take profit),
+//    at -3% (stop loss), or after 400 trades without either (age exit).
+//  - Slippage 500 bps both sides: a fill more than 5% worse than the
+//    decision price is refused instead of chased.
 //  - Deterministic: no clock, no environment, no randomness; every
 //    decision is a pure function of the batches the harness delivered.
 //    Entry prices come from the harness's own fill records.
@@ -42,18 +43,12 @@ import {
 const STAKE_LAMPORTS = LAMPORTS_PER_SOL / 4n; // 0.25 SOL target per coin
 const MIN_BUY_LAMPORTS = LAMPORTS_PER_SOL / 100n; // 0.01 SOL round-trip floor
 const MIN_REAL_RESERVES = LAMPORTS_PER_SOL; // 1 SOL of real traction
-const MIN_TRADES = 3;
-const ENTRY_RISE_NUM = 108n;
-const ENTRY_RISE_DEN = 100n;
-const TAKE_PROFIT_NUM = 140n;
-const STOP_LOSS_NUM = 90n;
-const MAX_AGE_TRADES = 300;
-const SLIPPAGE_BPS = 2000;
+const TAKE_PROFIT_NUM = 150n;
+const STOP_LOSS_NUM = 97n;
+const MAX_AGE_TRADES = 400;
+const SLIPPAGE_BPS = 500;
 
 interface Seen {
-  /** Price (quote lamports per token, scaled) at creation / first sight. */
-  refNum: bigint;
-  refDen: bigint;
   /** Trades seen on this curve. */
   trades: number;
   /** True once a buy was decided for this mint (never re-enter). */
@@ -113,25 +108,10 @@ await runBot({
     for (const e of batch.events) {
       const s = seen.get(e.mint);
       if (e.event === "CreateEvent") {
-        if (!s) {
-          const den = BigInt(e.virtual_token_reserves);
-          const num = BigInt(e.virtual_sol_reserves);
-          seen.set(e.mint, {
-            refNum: num > 0n ? num : 1n,
-            refDen: den > 0n ? den : 1n,
-            trades: 0,
-            decided: false,
-          });
-        }
+        if (!s) seen.set(e.mint, { trades: 0, decided: false });
       } else if (e.event === "TradeEvent") {
         if (!s) {
-          const p = priceOf(state, e.mint);
-          seen.set(e.mint, {
-            refNum: p ? p.num : 1n,
-            refDen: p ? p.den : 1n,
-            trades: 1,
-            decided: false,
-          });
+          seen.set(e.mint, { trades: 1, decided: false });
         } else {
           s.trades += 1;
         }
@@ -148,7 +128,7 @@ await runBot({
       const p = priceOf(state, mint);
       const s = seen.get(mint);
       if (!p) continue;
-      // price/entry >= 1.40 -> take profit; <= 0.90 -> stop loss.
+      // price/entry >= 1.50 -> take profit; < 0.97 -> stop loss.
       const tp = gte(p.num * TAKE_PROFIT_NUM, p.den * 100n, h.entryNum, h.entryDen);
       const sl = !gte(p.num * 100n, p.den * STOP_LOSS_NUM, h.entryNum, h.entryDen);
       const aged = s !== undefined && s.trades - h.entryTrades > MAX_AGE_TRADES;
@@ -165,7 +145,8 @@ await runBot({
       }
     }
 
-    // 4. Entries: momentum coins, in batch event order.
+    // 4. Entries: every fresh coin, as soon as the buy cap allows a real
+    // round trip, in batch event order.
     for (const e of batch.events) {
       if (orders.length >= caps.max_orders_per_batch || slots <= 0) break;
       const mint = e.mint;
@@ -176,12 +157,7 @@ await runBot({
         s.decided = true;
         continue;
       }
-      if (s.trades < MIN_TRADES) continue;
       if (curve.real_quote_reserves < MIN_REAL_RESERVES) continue;
-      const p = priceOf(state, mint);
-      if (!p) continue;
-      // price >= 1.08x creation price.
-      if (!gte(p.num * 100n, p.den, s.refNum * ENTRY_RISE_NUM, s.refDen * ENTRY_RISE_DEN)) continue;
       const cap = state.maxBuyLamports(mint);
       if (cap < MIN_BUY_LAMPORTS) continue;
       const amount = cap < STAKE_LAMPORTS ? cap : STAKE_LAMPORTS;
