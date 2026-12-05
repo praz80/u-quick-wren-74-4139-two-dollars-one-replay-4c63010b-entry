@@ -23,9 +23,9 @@
 //    0.01 SOL (real reserves >= 1 SOL), one buy per coin, never re-entered.
 //    Stake min(0.25 SOL, cap).
 //  - Exit: sell in full at +50% over the realised fill price (take profit),
-//    at -3% (stop loss), or after 100 trades without either (age exit: short holds keep
-//    the 5 position slots rotating, which the 20-mint guardrail needs
-//    on a 6-hour final window).
+//    at -3% (stop loss), or after 600 slots without either (age exit:
+//    slots, not trades — a coin with no further trades would otherwise
+//    pin a position slot to the end-of-data flatten).
 //  - Slippage 500 bps both sides: a fill more than 5% worse than the
 //    decision price is refused instead of chased.
 //  - Deterministic: no clock, no environment, no randomness; every
@@ -47,7 +47,7 @@ const MIN_BUY_LAMPORTS = LAMPORTS_PER_SOL / 100n; // 0.01 SOL round-trip floor
 const MIN_REAL_RESERVES = LAMPORTS_PER_SOL; // 1 SOL of real traction
 const TAKE_PROFIT_NUM = 150n;
 const STOP_LOSS_NUM = 97n;
-const MAX_AGE_TRADES = 100;
+const MAX_AGE_SLOTS = 600; // ~4 minutes of chain time; frees slots from dead coins
 const SLIPPAGE_BPS = 500;
 
 interface Seen {
@@ -61,8 +61,8 @@ interface Held {
   /** Realised fill price, quote lamports per token, as a fraction. */
   entryNum: bigint;
   entryDen: bigint;
-  /** Trades seen on this curve when the buy filled. */
-  entryTrades: number;
+  /** Slot of the batch the buy filled on. */
+  entrySlot: number;
 }
 
 const seen = new Map<string, Seen>();
@@ -94,11 +94,10 @@ await runBot({
         const tokens = BigInt(f.token_amount);
         const quote = BigInt(f.quote_lamports);
         if (tokens > 0n && quote > 0n) {
-          const s = seen.get(f.mint);
           held.set(f.mint, {
             entryNum: quote,
             entryDen: tokens,
-            entryTrades: s ? s.trades : 0,
+            entrySlot: f.slot,
           });
         }
       } else {
@@ -128,12 +127,13 @@ await runBot({
         continue;
       }
       const p = priceOf(state, mint);
-      const s = seen.get(mint);
       if (!p) continue;
       // price/entry >= 1.50 -> take profit; < 0.97 -> stop loss.
       const tp = gte(p.num * TAKE_PROFIT_NUM, p.den * 100n, h.entryNum, h.entryDen);
       const sl = !gte(p.num * 100n, p.den * STOP_LOSS_NUM, h.entryNum, h.entryDen);
-      const aged = s !== undefined && s.trades - h.entryTrades > MAX_AGE_TRADES;
+      // Age is slots, not trades: a coin with no further trades never ages
+      // in trade count, and a dead position would pin a slot to the flatten.
+      const aged = state.slot - h.entrySlot > MAX_AGE_SLOTS;
       if (tp || sl || aged) {
         if (orders.length >= caps.max_orders_per_batch) break;
         const sell: SellInput = {
