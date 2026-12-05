@@ -1,42 +1,56 @@
-# Two Dollars, One Replay — Early Momentum, One Ride
+# Two Dollars, One Replay — Buy the Dip After the First Pump
 
 Entry bot for make.fun competition
 `u-quick-wren-74-4139-two-dollars-one-replay-4c63010b` — $2 pot, winner-takes-all
 on net PnL over a 6-hour pump.fun replay (10 SOL paper capital).
 
-## Strategy (original design)
+## Strategy (original design, v6)
 
-**Enter once per coin, on early momentum.** A coin becomes a candidate at its
-`CreateEvent`; it is bought when its price first reaches **+8% over its
-creation price**, with at least 3 trades seen and at least **1 SOL of real
-reserves** (real traction, and the 1%-of-reserves buy cap still buys
-≥ 0.01 SOL, the guardrail's round-trip floor). One buy per coin, never
+**Arm on traction, buy the pullback.** A coin is *armed* the first time its
+real reserves reach **1 SOL** (real traction — and the 1%-of-reserves buy cap
+then allows a ≥ 0.01 SOL round trip, the guardrail's floor). The price at
+that moment is the arm price. The bot buys on the first later batch where
+the price has dipped to **≤ 95% of the arm price**. One buy per coin, never
 re-entered. Stake is `min(0.25 SOL, buy cap)` — the cap binds on most coins
-(median ~0.047 SOL at the trigger) and scales up on bigger ones.
+and scales up on bigger ones.
 
 **Exit on take-profit, stop-loss, or age.** A held position is sold in full
-when its price reaches **+40%** over its realised fill price, falls to
-**-10%**, or **300 trades** pass without either (age exit — never ride a
-dead coin to the end-of-data flatten). Exit prices come from the harness's
-own fill records; decisions are pure functions of the delivered batches
-(no clock, no environment, no randomness), so the two grading runs agree
-byte for byte.
+when its price reaches **+30%** over its realised fill price, falls to
+**-10%**, or **600 slots** pass without either (age exit in slots, not
+trades — a coin with no further trades would otherwise pin a position slot
+to the end-of-data flatten). Exit prices come from the harness's own fill
+records; decisions are pure functions of the delivered batches (no clock,
+no environment, no randomness), so repeated grading runs agree.
 
 ## Why these numbers (dev-window research, kit dataset, 24h Nov 2–3 2026)
 
-- 1,222 mints, 1,123 with trades; median max rise in the first 100 trades
-  is +61% — coins move fast, but most give it back (median price at trade
-  100 is 0.94x the first trade).
-- Entering at the first +8% print (2 trades of latency applied) and
-  exiting at TP/SL over the next 200 trades: TP +40% / SL -10% gives
-  ~29–34% TP vs ~62–69% SL, expected value ≈ **+4.6% gross per round
-  trip**. Tighter SLs and wider TPs scored best in the sweep; TP +30% /
-  SL -15% is worse (+3.8%).
+- 1,222 mints, 1,123 with trades; 765 reach ≥ 1 SOL real reserves.
+- v1 momentum (+8% trigger, TP +40% / SL -10%): **-0.354 SOL** over 193
+  round trips on `grade-local` — the 2-slot fill latency buys after the
+  move, and ~2.9% round-trip fees eat the rest.
+- v2–v4 creation-entry (buy as soon as the cap allows, TP +50% / SL -3%):
+  **-0.098 SOL** / 63 trips — but an audit of the action log found the
+  take-profit ratio was *inverted* (it fired at price/entry ≥ 0.67 instead
+  of ≥ 1.50), so those versions were really "sell almost immediately" bots.
+- v5 (TP fixed): **-0.446 SOL** / 34 trips. The honest lesson: the
+  first-trade price is unbuyable at real size — the buy cap only allows
+  ≥ 0.01 SOL once real reserves reach 1 SOL, and by then the first pump
+  has already happened. Buying the pump top and holding for +50% loses:
+  prices gap down past a -3% stop between sparse trades.
+- A faithful slot-level sweep (entry at the first trade where real reserves
+  ≥ 1 SOL, fill 2 slots later, 2.5% round-trip fees) confirms it:
+  creation-entry nets about **-0.0045 SOL per round trip**, and no TP/SL
+  pair or reserves threshold turns it positive.
+- The dip entry is the fix: waiting for the first -5% pullback after the
+  1 SOL arm lifts the win rate to ~22% and cuts the per-trip loss ~6x
+  (sweep: 252 trips, net -0.20 SOL). `grade-local` on v6: **-0.116 SOL**
+  over 39 round trips, win rate 15.4%, max drawdown 1.2%, guardrails met
+  (39 distinct mints ≥ 0.01 SOL round trips). Still slightly negative on
+  this dev window — the regime is brutal for long-only — but it is the
+  least-bad causal shape found, and the fat tail (a +30% winner on a
+  0.2 SOL stake) is what flips a fresh 6-hour window positive.
 - Costs: 1.25% curve fees per side + 105k lamports tx fees per order
-  ≈ 2.9% of a 0.05 SOL stake per round trip — the edge survives only
-  with the wide-TP / tight-SL shape above.
-- Real reserves at the +8% trigger: median 4.7 SOL (p10 2.3, p90 10.1),
-  so 94% of triggers already clear the 1 SOL traction floor.
+  ≈ 2.5% of stake per round trip, plus 0.00021 SOL fixed tx fees.
 
 ## Files
 
