@@ -129,7 +129,10 @@ await runBot({
       const p = priceOf(state, mint);
       if (!p) continue;
       // price/entry >= 1.50 -> take profit; < 0.97 -> stop loss.
-      const tp = gte(p.num * TAKE_PROFIT_NUM, p.den * 100n, h.entryNum, h.entryDen);
+      // gte(aNum, aDen, bNum, bDen) checks aNum/aDen >= bNum/bDen, so
+      // price/entry >= 150/100 needs aNum = price*100, aDen = 150*entryDen
+      // form: (p.num*100)/(p.den*150) >= entryNum/entryDen.
+      const tp = gte(p.num * 100n, p.den * TAKE_PROFIT_NUM, h.entryNum, h.entryDen);
       const sl = !gte(p.num * 100n, p.den * STOP_LOSS_NUM, h.entryNum, h.entryDen);
       // Age is slots, not trades: a coin with no further trades never ages
       // in trade count, and a dead position would pin a slot to the flatten.
